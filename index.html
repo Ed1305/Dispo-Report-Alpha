@@ -1,0 +1,323 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Vicidial Disposition Dashboard</title>
+<style>
+  /* Global Styles */
+  body {
+    font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+    background: linear-gradient(135deg, #74ebd5 0%, #ACB6E5 100%);
+    margin: 0;
+    padding: 20px;
+    color: #1f2937;
+  }
+
+  header {
+    text-align: center;
+    margin-bottom: 25px;
+  }
+
+  header h1 {
+    font-size: 32px;
+    font-weight: 700;
+    color: #111827;
+    text-shadow: 1px 1px 3px rgba(0,0,0,0.2);
+  }
+
+  /* Card Styles */
+  .card {
+    background: rgba(255, 255, 255, 0.95);
+    padding: 25px;
+    border-radius: 15px;
+    box-shadow: 0 8px 20px rgba(0,0,0,0.15);
+    margin-bottom: 20px;
+    transition: transform 0.2s, box-shadow 0.2s;
+  }
+
+  .card:hover {
+    transform: translateY(-3px);
+    box-shadow: 0 12px 25px rgba(0,0,0,0.2);
+  }
+
+  h2 {
+    color: #1e293b;
+    margin-bottom: 15px;
+    font-size: 20px;
+  }
+
+  input, select, button {
+    padding: 10px 12px;
+    border-radius: 8px;
+    border: 1px solid #d1d5db;
+    margin: 5px 0;
+    font-size: 14px;
+  }
+
+  button {
+    background: #3b82f6;
+    color: #fff;
+    border: none;
+    cursor: pointer;
+    font-weight: 600;
+    transition: background 0.2s, transform 0.2s;
+  }
+
+  button:hover {
+    background: #2563eb;
+    transform: translateY(-2px);
+  }
+
+  /* Tables */
+  .tables-container {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 20px;
+    margin-top: 20px;
+  }
+
+  .table-wrapper {
+    flex: 1 1 45%;
+    background: #f9fafb;
+    border-radius: 12px;
+    padding: 20px;
+    box-shadow: 0 6px 18px rgba(0,0,0,0.1);
+    transition: transform 0.2s;
+  }
+
+  .table-wrapper:hover {
+    transform: translateY(-3px);
+  }
+
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 14px; /* increased font size */
+    margin-top: 10px;
+  }
+
+  th, td {
+    padding: 12px 14px; /* bigger padding */
+    border: 1px solid #e5e7eb;
+    text-align: center;
+    min-width: 50px; /* wider cells */
+  }
+
+  th {
+    background: #1e293b;
+    color: #f9fafb;
+    font-weight: 700;
+    font-size: 16px;
+  }
+
+  td.dispo.above {
+    background: #ffe4e6; /* soft red */
+    font-weight: 600;
+  }
+
+  td.dispo.below {
+    background: #d1fae5; /* soft green */
+    font-weight: 600;
+  }
+
+  .badge {
+    display: inline-block;
+    padding: 8px 14px;
+    border-radius: 12px;
+    background: #3b82f6;
+    color: white;
+    font-size: 14px;
+    margin-bottom: 12px;
+    font-weight: 500;
+    box-shadow: 0 2px 5px rgba(0,0,0,0.1);
+  }
+
+  /* Responsive */
+  @media (max-width: 768px) {
+    .tables-container {
+      flex-direction: column;
+    }
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>Vicidial Disposition Dashboard</h1>
+</header>
+
+<div class="card">
+  <h2>Upload Vicidial File</h2>
+  <input type="file" id="fileInput" accept=".csv" />
+  <button onclick="processCSV()">Process File</button>
+</div>
+
+<div class="card">
+  <h2>Results</h2>
+  <select id="dispoSelect">
+    <option value="BSALE">BSALE</option>
+    <option value="CALLBK">CALLBK</option>
+    <option value="CC">CC</option>
+    <option value="CNP">CNP</option>
+    <option value="DNC">DNC</option>
+    <option value="DNQ">DNQ</option>
+    <option value="LB">LB</option>
+    <option value="N">N</option>
+    <option value="NOA">NOA</option>
+    <option value="PU">PU</option>
+    <option value="NI">NI</option>
+    <option value="SALE">SALE</option>
+    <option value="TS">TS</option>
+    <option value="V">V</option>
+    <option value="WM">WM</option>
+  </select>
+  <select id="sortOrder">
+    <option value="desc">Largest to Smallest</option>
+    <option value="asc">Smallest to Largest</option>
+  </select>
+  <button onclick="displayDisposition()">Display Disposition</button>
+  <button onclick="downloadTableImage()">Download Table as Image</button>
+  <div class="tables-container" id="tableContainer"></div>
+</div>
+
+<script src="https://html2canvas.hertzen.com/dist/html2canvas.min.js"></script>
+<script>
+let chartData = {};
+
+function processCSV(){
+  const file = document.getElementById('fileInput').files[0];
+  if(!file) return alert("Upload a CSV file first");
+
+  const reader = new FileReader();
+  reader.onload = function(e){
+    const text = e.target.result;
+    const rows = text.split(/\r?\n/).filter(r => r.trim() !== '');
+    if(rows.length < 2) return alert("CSV file seems empty");
+
+    let sep = '|';
+    if(rows[0].includes('\t')) sep = '\t';
+    else if(rows[0].includes(';')) sep = ';';
+    else if(rows[0].includes(',')) sep = ',';
+
+    const header = rows[0].split(sep);
+    function normalizeHeader(h){ return h.replace(/[^\p{L}\p{N}]/gu,'').toUpperCase(); }
+    const normalizedHeaders = header.map(normalizeHeader);
+
+    const USERNAME = normalizedHeaders.findIndex(h => h.includes('USERNAME'));
+    const GROUP = normalizedHeaders.findIndex(h => h.includes('CURRENTUSERGROUP'));
+    const CALLS_COL = normalizedHeaders.findIndex(h=>'CALLS'===h);
+    const BSALE_COL = normalizedHeaders.findIndex(h=>'BSALE'===h);
+    const CALLBK_COL = normalizedHeaders.findIndex(h=>'CALLBK'===h);
+    const CC_COL = normalizedHeaders.findIndex(h=>'CC'===h);
+    const CNP_COL = normalizedHeaders.findIndex(h=>'CNP'===h);
+    const DNC_COL = normalizedHeaders.findIndex(h=>'DNC'===h);
+    const DNQ_COL = normalizedHeaders.findIndex(h=>'DNQ'===h);
+    const LB_COL = normalizedHeaders.findIndex(h=>'LB'===h);
+    const N_COL = normalizedHeaders.findIndex(h=>'N'===h);
+    const NI_COL = normalizedHeaders.findIndex(h=>'NI'===h);
+    const NOA_COL = normalizedHeaders.findIndex(h=>'NOA'===h);
+    const PU_COL = normalizedHeaders.findIndex(h=>'PU'===h);
+    const SALE_COL = normalizedHeaders.findIndex(h=>'SALE'===h);
+    const TS_COL = normalizedHeaders.findIndex(h=>'TS'===h);
+    const V_COL = normalizedHeaders.findIndex(h=>'V'===h);
+    const WM_COL = normalizedHeaders.findIndex(h=>'WM'===h);
+
+    if(USERNAME === -1 || GROUP === -1) return alert('CSV must contain USER NAME and CURRENT USER GROUP columns');
+
+    chartData = {};
+    rows.slice(1).forEach(r=>{
+      const cols = r.split(sep);
+      const u = cols[USERNAME]?.trim();
+      const g = cols[GROUP]?.trim();
+      if(!u) return;
+      chartData[u+'|'+g] = {
+        CALLS: parseInt(cols[CALLS_COL])||0,
+        BSALE: parseInt(cols[BSALE_COL])||0,
+        CALLBK: parseInt(cols[CALLBK_COL])||0,
+        CC: parseInt(cols[CC_COL])||0,
+        CNP: parseInt(cols[CNP_COL])||0,
+        DNC: parseInt(cols[DNC_COL])||0,
+        DNQ: parseInt(cols[DNQ_COL])||0,
+        LB : parseInt(cols[LB_COL])||0,
+        N: parseInt(cols[N_COL])||0,
+        NOA: parseInt(cols[NOA_COL])||0,
+        PU: parseInt(cols[PU_COL])||0,
+        NI: parseInt(cols[NI_COL])||0,
+        SALE: parseInt(cols[SALE_COL])||0,
+        TS: parseInt(cols[TS_COL])||0,
+        V: parseInt(cols[V_COL])||0,
+        WM: parseInt(cols[WM_COL])||0
+      };
+    });
+
+    displayDisposition();
+  }
+  reader.readAsText(file);
+}
+
+function displayDisposition(){
+  const dispo = document.getElementById('dispoSelect').value;
+  const sortOrder = document.getElementById('sortOrder').value;
+  const keys = Object.keys(chartData);
+  if(keys.length === 0) return;
+
+  const totalDispo = keys.reduce((sum,k)=> sum + chartData[k][dispo],0);
+  const avgDispo = Math.round(totalDispo / keys.length);
+
+  const totalCalls = keys.reduce((sum,k)=> sum + chartData[k].CALLS,0);
+
+  let leftKeys, rightKeys;
+  if(dispo === 'SALE'){
+    leftKeys = keys.filter(k => chartData[k][dispo] < avgDispo);
+    rightKeys = keys.filter(k => chartData[k][dispo] >= avgDispo);
+  } else {
+    leftKeys = keys.filter(k => chartData[k][dispo] >= avgDispo);
+    rightKeys = keys.filter(k => chartData[k][dispo] < avgDispo);
+  }
+
+  leftKeys.sort((a,b)=> sortOrder==='desc' ? chartData[b][dispo]-chartData[a][dispo] : chartData[a][dispo]-chartData[b][dispo]);
+  rightKeys.sort((a,b)=> sortOrder==='desc' ? chartData[b][dispo]-chartData[a][dispo] : chartData[a][dispo]-chartData[b][dispo]);
+
+  let leftTable = `<div class="badge">Agents: ${leftKeys.length}</div><table><tr><th>USERNAME</th><th>GROUP</th><th>CALLS</th><th>${dispo}</th></tr>`;
+  let rightTable = `<div class="badge">Agents: ${rightKeys.length}</div><table><tr><th>USERNAME</th><th>GROUP</th><th>CALLS</th><th>${dispo}</th></tr>`;
+
+  let leftCallsSum = 0;
+  let leftDispoSum = 0;
+  leftKeys.forEach(k=>{
+    const val = chartData[k][dispo];
+    const calls = chartData[k].CALLS;
+    leftCallsSum += calls;
+    leftDispoSum += val;
+    const [u,g] = k.split('|');
+    leftTable += `<tr><td>${u}</td><td>${g}</td><td>${calls}</td><td class='dispo above'>${val}</td></tr>`;
+  });
+  const avgCallsLeft = leftKeys.length ? Math.round(leftCallsSum / leftKeys.length) : 0;
+  leftTable += `<tr><td colspan='2'>Average Calls</td><td>${avgCallsLeft}</td><td>AVG: ${avgDispo}</td></tr></table>`;
+
+  let rightCallsSum = 0;
+  let rightDispoSum = 0;
+  rightKeys.forEach(k=>{
+    const val = chartData[k][dispo];
+    const calls = chartData[k].CALLS;
+    rightCallsSum += calls;
+    rightDispoSum += val;
+    const [u,g] = k.split('|');
+    rightTable += `<tr><td>${u}</td><td>${g}</td><td>${calls}</td><td class='dispo below'>${val}</td></tr>`;
+  });
+  rightTable += `<tr><td colspan='2'>Total</td><td>${rightCallsSum}</td><td>${rightDispoSum}</td></tr></table>`;
+
+  document.getElementById('tableContainer').innerHTML = `<div class='table-wrapper'>${leftTable}</div><div class='table-wrapper'>${rightTable}</div>`;
+}
+
+function downloadTableImage(){
+  const container = document.getElementById('tableContainer');
+  html2canvas(container).then(canvas=>{
+    const link=document.createElement('a');
+    link.href=canvas.toDataURL();
+    link.download='dispo_table.png';
+    link.click();
+  });
+}
+</script>
+</body>
+</html>

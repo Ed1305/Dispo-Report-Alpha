@@ -1,0 +1,24 @@
+{
+  "name": "dispo-report",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Vicidial disposition dashboard with WhatsApp reporting",
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "start": "node server.cjs",
+    "dev": "node server.cjs",
+    "cron:now": "node run-cron-now.cjs",
+    "check": "node check-system.cjs",
+    "pm2:start": "pm2 start ecosystem.config.cjs",
+    "pm2:stop": "pm2 stop dispo-report",
+    "pm2:logs": "pm2 logs dispo-report",
+    "pm2:status": "pm2 status"
+  },
+  "dependencies": {
+    "cron-parser": "^5.0.4",
+    "node-cron": "^3.0.3",
+    "node-html-to-image": "^5.0.0"
+  }
+}

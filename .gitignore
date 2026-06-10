@@ -1,0 +1,6 @@
+cookies.txt
+test_report.csv
+*.csv
+.env
+node_modules
+logs/

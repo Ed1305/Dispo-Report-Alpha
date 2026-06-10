@@ -1,0 +1,8 @@
+services:
+  dispo-report:
+    build: .
+    ports:
+      - "${PORT:-3847}:3847"
+    env_file:
+      - .env
+    restart: unless-stopped

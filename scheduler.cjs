@@ -1,12 +1,18 @@
 const cron = require('node-cron');
 const { CronExpressionParser } = require('cron-parser');
-const nodeHtmlToImage = require('node-html-to-image');
+const puppeteer = require('puppeteer');
 const { parseReport, buildScreenshotHtml } = require('./report-lib.cjs');
 const { validateConfig, getDispositionFilter } = require('./config.cjs');
 const logger = require('./logger.cjs');
 const sentRegistry = require('./sent-registry.cjs');
 
-const DEFAULT_SCHEDULE = ['0 9 * * *', '0 12 * * *', '0 15 * * *'];
+const DEFAULT_SCHEDULE = ['0 9 * * 1-5', '0 12 * * 1-5', '0 15 * * 1-5'];
+const CATCHUP_GRACE_MS = 3 * 60 * 1000;
+const CATCHUP_INTERVAL_MS = 5 * 60 * 1000;
+// Don't resend a slot that is older than this: the next slot's report covers
+// the same day's data anyway, so late duplicates would just be noise.
+const CATCHUP_WINDOW_MS = 2 * 60 * 60 * 1000;
+const catchUpHandled = new Set();
 let jobRunning = false;
 let jobStartedAt = null;
 let schedulerStarted = false;
@@ -15,13 +21,13 @@ function sleep(ms) {
   return new Promise(resolve => setTimeout(resolve, ms));
 }
 
-function todayInTimezone(timeZone) {
+function todayInTimezone(timeZone, date = new Date()) {
   return new Intl.DateTimeFormat('en-CA', {
     timeZone,
     year: 'numeric',
     month: '2-digit',
     day: '2-digit'
-  }).format(new Date());
+  }).format(date);
 }
 
 function getSchedule() {
@@ -60,15 +66,66 @@ async function withRetry(fn, { attempts, delayMs, label }) {
   throw lastError;
 }
 
-async function renderScreenshot(html) {
-  return nodeHtmlToImage({
-    html,
-    type: 'png',
-    puppeteerArgs: {
-      args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage']
-    },
-    timeout: 90000
+// One browser is launched per run and reused across every disposition. The
+// previous node-html-to-image path spun up a puppeteer-cluster per image; on a
+// low-memory box that intermittently failed with "Unable to get browser page",
+// thrown from inside the cluster worker where withRetry could not catch it (an
+// uncaught exception, fatal on Node >= 20). Driving puppeteer directly keeps
+// failures on the awaited promise so the retry logic actually sees them.
+const LAUNCH_ARGS = [
+  '--no-sandbox',
+  '--disable-setuid-sandbox',
+  '--disable-dev-shm-usage',
+  '--disable-gpu',
+  '--disable-extensions',
+  '--disable-background-networking'
+];
+
+let browser = null;
+
+function browserAlive() {
+  if (!browser) return false;
+  return typeof browser.connected === 'boolean' ? browser.connected : browser.isConnected();
+}
+
+async function getBrowser() {
+  if (browserAlive()) return browser;
+  if (browser) {
+    try { await browser.close(); } catch (_) { /* already gone */ }
+    browser = null;
+  }
+  // Default launch timeout is 30s, which this box can exceed when RAM is tight
+  // and Chrome is slow to print its WS endpoint ("Timed out ... waiting for the
+  // WS endpoint URL"). Give it room rather than failing the whole disposition.
+  browser = await puppeteer.launch({
+    headless: true,
+    args: LAUNCH_ARGS,
+    timeout: 120000,
+    protocolTimeout: 120000
   });
+  return browser;
+}
+
+async function closeBrowser() {
+  if (!browser) return;
+  try { await browser.close(); } catch (_) { /* already gone */ }
+  browser = null;
+}
+
+async function renderScreenshot(html) {
+  const instance = await getBrowser();
+  const page = await instance.newPage();
+  try {
+    await page.setViewport({ width: 1400, height: 900 });
+    // The report HTML is self-contained (inline CSS, no remote assets), so
+    // waiting on 'load' is enough — no network idle to wait for.
+    await page.setContent(html, { waitUntil: 'load', timeout: 60000 });
+    const body = await page.$('body');
+    if (!body) throw new Error('Report body element not found while rendering.');
+    return await body.screenshot({ type: 'png' });
+  } finally {
+    await page.close().catch(() => {});
+  }
 }
 
 function orderDispositions(availableDispos, filter) {
@@ -100,19 +157,6 @@ async function runScheduledReports(deps, options = {}) {
   const skipped = [];
   const errors = [];
 
-  if (sentRegistry.isSlotComplete(queryDate, slotId, config.dispositions)) {
-    jobRunning = false;
-    jobStartedAt = null;
-    logger.info('Slot already completed — skipping duplicate send.', { queryDate, slotId });
-    return {
-      skipped: true,
-      reason: 'already_sent',
-      queryDate,
-      slotId,
-      sent: sentRegistry.getSlotEntry(queryDate, slotId)?.sent || []
-    };
-  }
-
   logger.info('Scheduled job started', {
     queryDate,
     slotId,
@@ -126,11 +170,31 @@ async function runScheduledReports(deps, options = {}) {
       { attempts: config.fetchRetries, delayMs: 3000, label: 'Vicidial fetch' }
     );
 
-    const { chartData, availableDispos } = parseReport(csv);
+    const { chartData, availableDispos } = parseReport(csv, { allowedTeams: config.userGroups });
     const disposToSend = orderDispositions(availableDispos, config.dispositions);
+
+    const missingFromReport = config.dispositions.filter(
+      key => !availableDispos.some(d => d.key === key)
+    );
+    if (missingFromReport.length) {
+      logger.warn('Dispositions not in today report (will skip)', { missing: missingFromReport });
+    }
 
     if (disposToSend.length === 0) {
       throw new Error('No configured disposition codes were found in today\'s report.');
+    }
+
+    if (sentRegistry.isSlotComplete(queryDate, slotId, disposToSend.map(d => d.key))) {
+      jobRunning = false;
+      jobStartedAt = null;
+      logger.info('Slot already completed — skipping duplicate send.', { queryDate, slotId });
+      return {
+        skipped: true,
+        reason: 'already_sent',
+        queryDate,
+        slotId,
+        sent: sentRegistry.getSlotEntry(queryDate, slotId)?.sent || []
+      };
     }
 
     const pending = sentRegistry.getPendingDispositions(
@@ -215,8 +279,50 @@ async function runScheduledReports(deps, options = {}) {
     logger.error('Scheduled job failed', { error: err.message, slotId });
     throw err;
   } finally {
+    // Don't hold a browser between slots; runs are hours apart and RAM is tight.
+    await closeBrowser();
     jobRunning = false;
     jobStartedAt = null;
+  }
+}
+
+async function checkMissedSlots(deps, schedules, timeZone) {
+  const config = validateConfig();
+  const now = new Date();
+  const today = todayInTimezone(timeZone, now);
+
+  for (const expr of schedules) {
+    let prevFire;
+    try {
+      prevFire = CronExpressionParser.parse(expr, { tz: timeZone, currentDate: now }).prev().toDate();
+    } catch (_) {
+      continue;
+    }
+
+    // Only catch up slots that were scheduled earlier today; grace period
+    // avoids racing the regular cron trigger that just fired.
+    if (todayInTimezone(timeZone, prevFire) !== today) continue;
+    if (now - prevFire < CATCHUP_GRACE_MS) continue;
+    if (now - prevFire > CATCHUP_WINDOW_MS) continue;
+
+    const slotId = sentRegistry.parseSlotFromCronExpr(expr);
+    const key = `${today}:${slotId}`;
+    if (catchUpHandled.has(key)) continue;
+
+    if (sentRegistry.isSlotComplete(today, slotId, config.dispositions)) {
+      catchUpHandled.add(key);
+      continue;
+    }
+
+    logger.warn('Missed or incomplete slot detected — catching up', { slotId, scheduledAt: prevFire.toISOString() });
+    try {
+      const result = await runScheduledReports(deps, { slotId });
+      if (result && (result.ok || result.skipped)) {
+        catchUpHandled.add(key);
+      }
+    } catch (err) {
+      logger.error('Catch-up run failed, will retry on next check', { error: err.message, slotId });
+    }
   }
 }
 
@@ -262,6 +368,16 @@ function startScheduler(deps) {
   schedulerStarted = true;
   nextRuns.forEach(run => logger.info('Next run', { at: run.at, expr: run.expr }));
 
+  // Catch-up: on startup and every few minutes, resend any slot scheduled
+  // earlier today that never completed (PC offline, no network, crash, etc.).
+  const runCatchUp = () => {
+    checkMissedSlots(deps, schedules, config.timeZone).catch(err => {
+      logger.error('Catch-up check failed', { error: err.message });
+    });
+  };
+  setTimeout(runCatchUp, 15 * 1000);
+  setInterval(runCatchUp, CATCHUP_INTERVAL_MS);
+
   return { enabled: true, timeZone: config.timeZone, schedules, slotIds, nextRuns };
 }
 
@@ -277,6 +393,7 @@ function getSchedulerStatus() {
     schedules,
     slotIds,
     dispositions: config.dispositions,
+    userGroups: config.userGroups,
     sendDelayMs: config.sendDelayMs,
     jobRunning,
     duplicateProtection: true,

@@ -20,14 +20,7 @@ function loadEnvFile(filePath) {
 loadEnvFile(path.join(__dirname, '.env'));
 
 const { runScheduledReports } = require('./scheduler.cjs');
-
-const REPORT_PATH = '/vicidial/AST_agent_performance_detail.php';
-
-const VICIDIAL = {
-  serverUrl: process.env.VICIDIAL_SERVER_URL || '',
-  username: process.env.VICIDIAL_USERNAME || '',
-  password: process.env.VICIDIAL_PASSWORD || ''
-};
+const { fetchVicidialReport } = require('./vicidial-fetch.cjs');
 
 const GREEN_API = {
   idInstance: process.env.GREEN_API_ID_INSTANCE || '',
@@ -35,41 +28,6 @@ const GREEN_API = {
   groupId: process.env.GREEN_API_GROUP_ID || '',
   mediaUrl: 'https://media.green-api.com'
 };
-
-function buildReportUrl(serverBase) {
-  const base = serverBase.replace(/\/+$/, '');
-  if (base.includes('/AST_agent_performance_detail.php')) return base;
-  return base + REPORT_PATH;
-}
-
-async function fetchVicidialReport({ queryDate, endDate }) {
-  const reportUrl = buildReportUrl(VICIDIAL.serverUrl);
-  const body = new URLSearchParams({
-    query_date: queryDate,
-    end_date: endDate,
-    'group[]': '--ALL--',
-    'user_group[]': '--ALL--',
-    shift: 'ALL',
-    file_download: '1'
-  }).toString();
-
-  const auth = Buffer.from(`${VICIDIAL.username}:${VICIDIAL.password}`).toString('base64');
-  const response = await fetch(reportUrl, {
-    method: 'POST',
-    headers: {
-      Authorization: `Basic ${auth}`,
-      'Content-Type': 'application/x-www-form-urlencoded'
-    },
-    body
-  });
-
-  const text = await response.text();
-  if (!response.ok) throw new Error(`Vicidial returned HTTP ${response.status}`);
-  if (!text.includes('USER NAME') && !text.includes('AGENTS Details')) {
-    throw new Error('Invalid Vicidial report response.');
-  }
-  return text;
-}
 
 async function sendViaGreenApi(payload) {
   const { idInstance, apiTokenInstance, groupId, mediaUrl } = GREEN_API;
@@ -86,7 +44,7 @@ async function sendViaGreenApi(payload) {
   }
 }
 
-runScheduledReports({ fetchVicidialReport, sendViaGreenApi })
+runScheduledReports({ fetchVicidialReport, sendViaGreenApi }, { slotId: process.argv[2] || 'manual' })
   .then(result => {
     console.log(JSON.stringify(result, null, 2));
     process.exit(0);

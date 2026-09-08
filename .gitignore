@@ -1,6 +1,8 @@
-cookies.txt
-test_report.csv
-*.csv
+node_modules/
 .env
-node_modules
+.env.*
+!.env.example
+.vscode/
+.puppeteer-profile/
 logs/
+*.log

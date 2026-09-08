@@ -103,7 +103,11 @@ function getDispositionSplit(chartData, dispo, sortOrder = 'desc') {
   return { leftKeys, rightKeys, avgDispo, leftLabel, rightLabel };
 }
 
-function parseReport(text) {
+function normalizeTeamName(name) {
+  return String(name || '').replace(/\s+/g, ' ').trim().toUpperCase();
+}
+
+function parseReport(text, options = {}) {
   const rows = text.split(/\r?\n/).filter(r => r.trim() !== '');
   if (rows.length < 2) throw new Error('Report file seems empty');
 
@@ -124,12 +128,18 @@ function parseReport(text) {
   const availableDispos = buildDispositionColumns(normalizedHeaders, header);
   if (availableDispos.length === 0) throw new Error('No disposition columns found in report');
 
+  const allowedTeams = options.allowedTeams;
+  const allowedSet = allowedTeams?.length
+    ? new Set(allowedTeams.map(normalizeTeamName))
+    : null;
+
   const chartData = {};
   rows.slice(headerRowIndex + 1).forEach(r => {
     const cols = splitRow(r, sep);
     const u = cols[USERNAME]?.trim();
     const g = cols[GROUP]?.trim();
     if (!u || u.startsWith('---') || u.startsWith('===')) return;
+    if (allowedSet && !allowedSet.has(normalizeTeamName(g))) return;
 
     const row = { CALLS: parseInt(cols[CALLS_COL], 10) || 0 };
     availableDispos.forEach(d => {

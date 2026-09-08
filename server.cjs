@@ -5,13 +5,6 @@ const path = require('path');
 loadEnvFile(path.join(__dirname, '.env'));
 
 const PORT = Number(process.env.PORT) || 3847;
-const REPORT_PATH = '/vicidial/AST_agent_performance_detail.php';
-
-const VICIDIAL = {
-  serverUrl: process.env.VICIDIAL_SERVER_URL || '',
-  username: process.env.VICIDIAL_USERNAME || '',
-  password: process.env.VICIDIAL_PASSWORD || ''
-};
 
 const GREEN_API = {
   idInstance: process.env.GREEN_API_ID_INSTANCE || '',
@@ -68,47 +61,7 @@ function json(res, status, body) {
   res.end(JSON.stringify(body));
 }
 
-function buildReportUrl(serverBase) {
-  const base = serverBase.replace(/\/+$/, '');
-  if (base.includes('/AST_agent_performance_detail.php')) return base;
-  return base + REPORT_PATH;
-}
-
-async function fetchVicidialReport({ queryDate, endDate }) {
-  if (!VICIDIAL.serverUrl || !VICIDIAL.username || !VICIDIAL.password) {
-    throw new Error('Vicidial credentials are not configured on the server.');
-  }
-
-  const reportUrl = buildReportUrl(VICIDIAL.serverUrl);
-  const body = new URLSearchParams({
-    query_date: queryDate,
-    end_date: endDate,
-    'group[]': '--ALL--',
-    'user_group[]': '--ALL--',
-    shift: 'ALL',
-    file_download: '1'
-  }).toString();
-
-  const auth = Buffer.from(`${VICIDIAL.username}:${VICIDIAL.password}`).toString('base64');
-  const response = await fetch(reportUrl, {
-    method: 'POST',
-    headers: {
-      Authorization: `Basic ${auth}`,
-      'Content-Type': 'application/x-www-form-urlencoded'
-    },
-    body,
-    signal: AbortSignal.timeout(120000)
-  });
-
-  const text = await response.text();
-  if (!response.ok) {
-    throw new Error(`Vicidial returned HTTP ${response.status}`);
-  }
-  if (!text.includes('USER NAME') && !text.includes('AGENTS Details')) {
-    throw new Error('Response does not look like an Agent Performance Detail CSV. Check login or date range.');
-  }
-  return text;
-}
+const { fetchVicidialReport } = require('./vicidial-fetch.cjs');
 
 async function sendViaGreenApi(payload) {
   if (!GREEN_API.apiTokenInstance || !GREEN_API.idInstance || !GREEN_API.groupId) {
@@ -259,7 +212,7 @@ server.listen(PORT, () => {
   logger.info(`Dispo-Report running at http://localhost:${PORT}`);
   const scheduler = startScheduler({ fetchVicidialReport, sendViaGreenApi });
   if (scheduler?.enabled) {
-    logger.info('Automation armed for 09:00, 12:00, and 15:00 daily');
+    logger.info('Automation armed for 09:00, 12:00, and 15:00 Mon–Fri');
   }
 });
 
@@ -269,4 +222,17 @@ server.on('error', (err) => {
     process.exit(0);
   }
   throw err;
+});
+
+// Safety net: a browser/render failure that escapes its promise chain must not
+// take the scheduler down mid-slot. Log it and stay alive — the per-disposition
+// registry means the next trigger or catch-up resumes exactly where it stopped.
+process.on('unhandledRejection', (reason) => {
+  logger.error('Unhandled promise rejection (ignored, scheduler continues)', {
+    error: reason instanceof Error ? reason.message : String(reason)
+  });
+});
+
+process.on('uncaughtException', (err) => {
+  logger.error('Uncaught exception (ignored, scheduler continues)', { error: err.message });
 });
